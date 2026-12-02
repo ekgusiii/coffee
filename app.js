@@ -4,6 +4,10 @@
  */
 'use strict';
 
+// false: open straight into the scenes with the stage/scrub control bar (production view).
+// true:  the finished meditation — start screen, then all five stages play through on their own.
+const FINAL_MODE = false;
+
 (() => {
   // ------------------------------------------------------------------ config
   const CONFIG = {
@@ -26,8 +30,8 @@
     maxPixelRatio: 1.5,
   };
 
-  // ?dev=1 opens the production preview mode (stage jump, scrub, loop)
-  const DEV = new URLSearchParams(location.search).get('dev') === '1';
+  // Control-bar mode is on unless FINAL_MODE is true (?dev=1 just opens the same screen).
+  const DEV = !FINAL_MODE;
   // debug: ?speed=20 runs the timeline 20x faster
   const SPEED = Math.max(0.1, Number(new URLSearchParams(location.search).get('speed')) || 1);
 
@@ -1804,6 +1808,8 @@
       if (dev.acc > STEP * 12) dev.acc = 0;
       sound.update(dt, dev.t / durs[dev.i], dev.i, devEnv(dev.i, dev.t).speed);
       devReadout();
+      // remember where we are, so a reload resumes here
+      if (now - (dev.hashAt || 0) > 1000) { dev.hashAt = now; devHash(); }
     }
     devRender();
   }
@@ -1825,12 +1831,25 @@
         <div class="dev-stages">${CONFIG.stages.map((s, j) => `<button type="button" data-i="${j}">${s.name}</button>`).join('')}</div>
         <button type="button" class="dev-play" aria-label="일시정지">${ICON_PAUSE}</button>
         <div class="dev-speeds">${[0.5, 1, 2].map((v) => `<button type="button" data-v="${v}"${v === 1 ? ' class="on"' : ''}>${v}x</button>`).join('')}</div>
+        <button type="button" class="dev-hide" aria-label="컨트롤 숨기기 (H)" title="숨기기 (H)"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
       </div>
       <div class="dev-row">
         <div class="dev-track" role="slider" aria-label="단계 내 위치"><i class="dev-fill"></i><b class="dev-knob"></b></div>
         <span class="dev-read"></span>
       </div>`;
     document.body.appendChild(bar);
+    const show = document.createElement('button');
+    show.type = 'button';
+    show.id = 'dev-show';
+    show.setAttribute('aria-label', '컨트롤 보이기 (H)');
+    show.title = '컨트롤 보이기 (H)';
+    show.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>';
+    document.body.appendChild(show);
+    bar.querySelector('.dev-hide').addEventListener('click', () => devToggleBar(false));
+    show.addEventListener('click', () => devToggleBar(true));
+    let hidden = false;
+    try { hidden = localStorage.getItem('cr-bar-hidden') === '1'; } catch (e) { /* */ }
+    body.classList.toggle('bar-hidden', hidden);
     const ui = {
       bar,
       stages: [...bar.querySelectorAll('.dev-stages button')],
@@ -1882,6 +1901,12 @@
     ui.track.addEventListener('pointercancel', release);
   }
 
+  function devToggleBar(v) {
+    const vis = v === undefined ? body.classList.contains('bar-hidden') : v;
+    body.classList.toggle('bar-hidden', !vis);
+    try { localStorage.setItem('cr-bar-hidden', vis ? '0' : '1'); } catch (e) { /* */ }
+  }
+
   function devParseHash() {
     const m = /^#(\d+)-([\d.]+)$/.exec(location.hash);
     if (!m) return null;
@@ -1913,9 +1938,11 @@
     devSeek(h.i, h.p);
     window.addEventListener('pointerdown', devUnlock, true);
     window.addEventListener('keydown', devUnlock, true);
+    window.addEventListener('pagehide', devHash);
     window.addEventListener('hashchange', () => { const h2 = devParseHash(); if (h2) devSeek(h2.i, h2.p, { hash: false }); });
     document.addEventListener('keydown', (e) => {
       if (e.target && e.target.tagName === 'INPUT') return;
+      if (e.code === 'KeyH') { devToggleBar(); return; }
       if (/^Digit[1-5]$/.test(e.code)) devSeek(Number(e.code.slice(5)) - 1, 0);
       else if (e.code === 'Space') { e.preventDefault(); devSetPaused(!dev.paused); }
       else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {

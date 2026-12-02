@@ -313,3 +313,20 @@ body.dev #again { display: none; }
   #dev .dev-read { width: 15em; font-size: 10px; }
   #dev .dev-stages button { font-size: 10px; letter-spacing: 0.02em; }
 }
+
+#dev .dev-hide { width: 32px; display: grid; place-items: center; }
+#dev .dev-hide svg, #dev-show svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#dev-show {
+  position: fixed;
+  right: 12px;
+  bottom: calc(var(--safe-b) + 12px);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: none;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.45);
+  background: rgba(0, 0, 0, 0.3);
+}
+body.bar-hidden #dev { display: none; }
+body.bar-hidden #dev-show { display: grid; }
