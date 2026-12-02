@@ -1,6 +1,6 @@
 /* Coffee Ritual service worker: offline app shell + runtime cache for sounds.
  * Bump VERSION when shipping changes to the shell. */
-const VERSION = 'coffee-ritual-v1';
+const VERSION = 'coffee-ritual-v2';
 const SHELL = [
   './',
   'index.html',
@@ -33,18 +33,19 @@ self.addEventListener('fetch', (e) => {
   // Videos use range requests; let the network/browser handle them directly.
   if (req.headers.has('range') || url.pathname.endsWith('.mp4')) return;
 
-  // stale-while-revalidate; missing files (404) are never cached,
-  // so assets dropped in later are picked up automatically.
   e.respondWith(
     caches.open(VERSION).then(async (cache) => {
       const hit = await cache.match(req, { ignoreSearch: true });
-      const net = fetch(req)
-        .then((res) => {
-          if (res.ok && res.type === 'basic') cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => hit || Response.error());
-      return hit || net;
+      const net = (req.mode === 'navigate' ? fetch(req) : fetch(req, { cache: 'no-cache' })).then((res) => {
+        // missing files (404) are never cached, so assets added later are picked up
+        if (res.ok && res.type === 'basic') cache.put(req, res.clone());
+        return res;
+      });
+      // app code: network first, so every deploy shows up on the next open
+      if (!url.pathname.includes('/assets/')) return net.catch(() => hit || Response.error());
+      // assets: cache first, refreshed in the background
+      net.catch(() => {});
+      return hit || net.catch(() => Response.error());
     })
   );
 });
