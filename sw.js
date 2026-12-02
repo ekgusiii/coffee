@@ -1,10 +1,11 @@
 /* Coffee Ritual service worker: offline app shell + runtime cache for sounds.
  * Bump VERSION when shipping changes to the shell. */
-const VERSION = 'coffee-ritual-v2';
+const VERSION = 'coffee-ritual-v3';
 const SHELL = [
   './',
   'index.html',
   'style.css',
+  'shaders.js',
   'app.js',
   'manifest.webmanifest',
   'icons/icon.svg',

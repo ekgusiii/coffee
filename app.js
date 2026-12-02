@@ -28,6 +28,7 @@ const FINAL_MODE = false;
     // Set false if your stage sound files already contain those sounds.
     syncedAccents: true,
     maxPixelRatio: 1.5,
+    glPixels: 420000, // pixel budget of the shader scenes (they are upscaled; macro softness is fine)
   };
 
   // Control-bar mode is on unless FINAL_MODE is true (?dev=1 just opens the same screen).
@@ -85,6 +86,66 @@ const FINAL_MODE = false;
     const w = vw * k, h = vh * k;
     c.drawImage(v, (W - w) / 2, (H - h) / 2, w, h);
   }
+
+  // ================================================================== WEBGL
+  // GRIND and BLOOM are drawn by fragment shaders (shaders.js). If WebGL is missing or a
+  // shader fails to build, they fall back to the old canvas drawing.
+  const GLV = (() => {
+    const o = { ok: false, c: null, gl: null, progs: {} };
+    try {
+      const src = window.RITUAL_SHADERS;
+      if (!src) throw new Error('shaders.js not loaded');
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+      if (!gl) throw new Error('no webgl');
+      const sh = (type, code) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, code);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        return s;
+      };
+      const vs = sh(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}');
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      for (const k of Object.keys(src)) {
+        const p = gl.createProgram();
+        gl.attachShader(p, vs);
+        gl.attachShader(p, sh(gl.FRAGMENT_SHADER, src[k]));
+        gl.bindAttribLocation(p, 0, 'a');
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+        const u = {};
+        for (const n of ['uRes', 'uT', 'uP', 'uB']) u[n] = gl.getUniformLocation(p, n);
+        o.progs[k] = { p, u };
+      }
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      c.addEventListener('webglcontextlost', (e) => { e.preventDefault(); o.ok = false; });
+      o.c = c;
+      o.gl = gl;
+      o.ok = true;
+    } catch (e) {
+      o.ok = false;
+      console.warn('[ritual] WebGL scenes off, using canvas fallback:', e && e.message ? e.message : e);
+    }
+    // Draws one frame into the shared WebGL canvas. Copy it out (drawImage) right away.
+    o.draw = (name, W, H, t, p, arr) => {
+      const gl = o.gl, pr = o.progs[name];
+      if (!pr) { o.ok = false; return; }
+      const s = Math.min(1, Math.sqrt(CONFIG.glPixels / (W * H)));
+      const gw = Math.max(2, Math.round(W * s)), gh = Math.max(2, Math.round(H * s));
+      if (o.c.width !== gw || o.c.height !== gh) { o.c.width = gw; o.c.height = gh; }
+      gl.viewport(0, 0, gw, gh);
+      gl.useProgram(pr.p);
+      gl.uniform2f(pr.u.uRes, gw, gh);
+      gl.uniform1f(pr.u.uT, t);
+      gl.uniform1f(pr.u.uP, p);
+      if (arr && pr.u.uB) gl.uniform4fv(pr.u.uB, arr);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    };
+    return o;
+  })();
 
   // ================================================================== AUDIO
   class Sound {
@@ -1393,8 +1454,152 @@ const FINAL_MODE = false;
   const again = $('#again');
   const videoHolder = $('#videos');
 
+  // ------------------------------------------------ 1 GRIND, shader version
+  class GrindGL extends Grind {
+    step(dt) { if (!GLV.ok) super.step(dt); }
+    bg(c) { if (!GLV.ok) super.bg(c); }
+    world(c) {
+      if (!GLV.ok) { super.world(c); return; }
+      GLV.draw('grind', this.W, this.H, this.t, this.p);
+      if (GLV.ok) c.drawImage(GLV.c, 0, 0, this.W, this.H);
+    }
+    onTouch(x, y, type) {
+      if (!GLV.ok) { super.onTouch(x, y, type); return; }
+      if (type === 'up') return;
+      const u = this.u, down = type === 'down';
+      const n = down ? 24 : rnd() < 0.6 ? 3 : 0;
+      for (let k = 0; k < n; k++) {
+        const a = rand(TAU), sp = rand(0.3, 1) * u * (down ? 200 : 90);
+        this.fx.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, dur: rand(0.7, 1.5), s: u * rand(0.8, 2.4), rot: rand(TAU) });
+      }
+    }
+    drawFx(c) {
+      if (!GLV.ok) { super.drawFx(c); return; }
+      const d = DOT.warm();
+      for (const f of this.fx) drawDot(c, d, f.x, f.y, f.s * 1.8, 0.55 * f.life);
+      c.globalAlpha = 1;
+    }
+  }
+
+  // ------------------------------------------------ 2 BLOOM, shader version
+  // Fewer, much larger bubbles: each one is meant to be watched from start to finish.
+  class BloomGL extends Bloom {
+    init() {
+      this.bubs = [];
+      this.pops = [];
+      this.acc = 0;
+      this.gb = this.gb || new Float32Array(28 * 4);
+      for (let k = 0; k < 4; k++) {
+        this.spawn();
+        const b = this.bubs[this.bubs.length - 1];
+        b.life = b.dur * rand(0.1, 0.55);
+      }
+    }
+    oldReady() {
+      if (this.tex && this.texW === this.W && this.texH === this.H && this.light) return;
+      const { W, H } = this;
+      this.buildTex();
+      const g = this.c.createRadialGradient(W * 0.32, H * 0.28, 0, W * 0.32, H * 0.28, Math.max(W, H) * 0.7);
+      g.addColorStop(0, 'rgba(190,150,120,0.11)');
+      g.addColorStop(1, 'rgba(190,150,120,0)');
+      this.light = g;
+    }
+    spawn(x, y, rm, dur) {
+      const { W, H } = this;
+      const m = Math.min(W, H);
+      if (x === undefined) {
+        if (this.bubs.length && rnd() < 0.5) {
+          const b = this.bubs[(rnd() * this.bubs.length) | 0];
+          const a = rand(TAU), d = b.rm * rand(1.15, 2.1);
+          x = b.x + Math.cos(a) * d;
+          y = b.y + Math.sin(a) * d;
+        } else {
+          x = rand(W * 0.1, W * 0.9);
+          y = rand(H * 0.1, H * 0.9);
+        }
+      }
+      if (!rm) {
+        const k = rnd();
+        rm = m * (k < 0.18 ? rand(0.10, 0.17) : k < 0.55 ? rand(0.04, 0.085) : rand(0.015, 0.035));
+      }
+      this.bubs.push({ x, y, rm, r: 0, life: 0, dur: dur || rand(3.2, 8.5), ph: rand(TAU) });
+    }
+    pop(b, sound = true) {
+      if (!GLV.ok) { super.pop(b, sound); return; }
+      const u = this.u;
+      this.pops.push({ x: b.x, y: b.y, r: Math.max(b.r, b.rm * 0.6), t: 0 });
+      const n = 2 + Math.min(8, (b.rm / u / 6) | 0);
+      for (let k = 0; k < n; k++) {
+        const a = rand(TAU), sp = u * rand(20, 60);
+        this.fx.push({ kind: 'spray', x: b.x + Math.cos(a) * b.r, y: b.y + Math.sin(a) * b.r, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0 });
+      }
+      if (sound) this.sfx('pop', b.x / this.W, clamp(b.rm / (Math.min(this.W, this.H) * 0.14)));
+    }
+    step(dt) {
+      this.acc += dt * lerp(1.7, 0.45, this.p);
+      while (this.acc > 1) { this.acc -= 1; if (this.bubs.length < 22) this.spawn(); }
+      const keep = [];
+      for (const b of this.bubs) {
+        b.life += dt;
+        b.r = b.rm * easeOut(Math.min(1, b.life / (b.dur * 0.75))) * (1 + 0.025 * Math.sin(b.life * 2.6 + b.ph));
+        if (b.life >= b.dur) this.pop(b); else keep.push(b);
+      }
+      this.bubs = keep;
+      for (const q of this.pops) q.t += dt;
+      this.pops = this.pops.filter((q) => q.t < 0.6);
+    }
+    bg(c) { if (!GLV.ok) { this.oldReady(); super.bg(c); } }
+    world(c) {
+      if (!GLV.ok) { this.oldReady(); super.world(c); return; }
+      const m = Math.min(this.W, this.H), a = this.gb;
+      a.fill(0);
+      let n = 0;
+      for (const b of this.bubs) {
+        if (n >= 28) break;
+        if (b.r < m * 0.004) continue;
+        a[n * 4] = (b.x - this.W / 2) / m;
+        a[n * 4 + 1] = (this.H / 2 - b.y) / m;
+        a[n * 4 + 2] = b.r / m;
+        a[n * 4 + 3] = clamp(b.life / b.dur, 0, 0.999);
+        n++;
+      }
+      for (const q of this.pops) {
+        if (n >= 28) break;
+        a[n * 4] = (q.x - this.W / 2) / m;
+        a[n * 4 + 1] = (this.H / 2 - q.y) / m;
+        a[n * 4 + 2] = q.r / m;
+        a[n * 4 + 3] = 2 + q.t;
+        n++;
+      }
+      GLV.draw('bloom', this.W, this.H, this.t, this.p, a);
+      if (GLV.ok) c.drawImage(GLV.c, 0, 0, this.W, this.H);
+    }
+    drawFx(c) {
+      if (!GLV.ok) { super.drawFx(c); return; }
+      const u = this.u, cream = DOT.cream();
+      for (const f of this.fx) if (f.kind === 'spray') drawDot(c, cream, f.x, f.y, u * 1.6, 0.6 * (1 - f.life));
+      c.globalAlpha = 1;
+    }
+    onTouch(x, y, type) {
+      if (!GLV.ok) { super.onTouch(x, y, type); return; }
+      if (type === 'up') return;
+      const m = Math.min(this.W, this.H), R = m * 0.06;
+      let sounds = 0;
+      if (type === 'down') {
+        this.bubs = this.bubs.filter((b) => {
+          const hit = Math.hypot(b.x - x, b.y - y) < R + b.r;
+          if (hit) this.pop(b, sounds++ < 2);
+          return !hit;
+        });
+        for (let k = 0; k < 3; k++) this.spawn(x + rand(-1, 1) * m * 0.05, y + rand(-1, 1) * m * 0.05, m * rand(0.010, 0.028), rand(0.6, 1.4));
+      } else if (rnd() < 0.2) {
+        this.spawn(x + rand(-1, 1) * m * 0.03, y + rand(-1, 1) * m * 0.03, m * rand(0.008, 0.02), rand(0.5, 1.1));
+      }
+    }
+  }
+
   const sound = new Sound();
-  const scenes = [new Grind(0), new Bloom(1), new Drip(2), new Swirl(3), new Serve(4)];
+  const scenes = [new GrindGL(0), new BloomGL(1), new Drip(2), new Swirl(3), new Serve(4)];
   let muteSfx = false; // silences accents while dev mode fast-forwards
   scenes.forEach((s) => { s.sfx = (kind, nx, v) => { if (!muteSfx) sound.accent(kind, s.i, nx, v); }; });
 
