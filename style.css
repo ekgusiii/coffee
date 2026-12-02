@@ -234,3 +234,82 @@ body.done #controls { opacity: 0; pointer-events: none; }
   transition: opacity 2.5s ease;
 }
 body.done #again { opacity: 1; pointer-events: auto; }
+
+/* ---------- dev preview mode (?dev=1 only) ---------- */
+body.dev #intro,
+body.dev #progress,
+body.dev #label,
+body.dev #controls,
+body.dev #again { display: none; }
+
+#dev {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 6px 12px calc(var(--safe-b) + 8px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0.35) 70%, rgba(0, 0, 0, 0));
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.75);
+  font-variant-numeric: tabular-nums;
+}
+#dev .dev-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+}
+#dev button {
+  min-height: 32px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: rgba(255, 255, 255, 0.5);
+  letter-spacing: 0.06em;
+  font-size: 11px;
+}
+#dev button.on { color: #fff; background: rgba(255, 255, 255, 0.12); }
+#dev .dev-stages { display: flex; gap: 2px; flex: 1; min-width: 0; }
+#dev .dev-stages button { flex: 1; padding: 0 2px; min-width: 0; }
+#dev .dev-play { width: 36px; display: grid; place-items: center; color: rgba(255, 255, 255, 0.85); }
+#dev .dev-play svg { width: 14px; height: 14px; fill: currentColor; }
+#dev .dev-speeds { display: flex; gap: 1px; }
+#dev .dev-speeds button { padding: 0 5px; }
+#dev .dev-track {
+  position: relative;
+  flex: 1;
+  height: 30px;
+  cursor: pointer;
+  touch-action: none;
+}
+#dev .dev-track::before,
+#dev .dev-fill {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  background: rgba(255, 255, 255, 0.2);
+}
+#dev .dev-fill { display: block; background: rgba(255, 255, 255, 0.75); transform-origin: 0 50%; transform: scaleX(0); }
+#dev .dev-knob {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: #fff;
+}
+#dev .dev-read { flex: none; width: 16em; overflow: hidden; text-align: right; white-space: nowrap; color: rgba(255, 255, 255, 0.6); }
+@media (max-width: 420px) {
+  #dev .dev-read { width: 15em; font-size: 10px; }
+  #dev .dev-stages button { font-size: 10px; letter-spacing: 0.02em; }
+}

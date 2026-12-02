@@ -26,12 +26,24 @@
     maxPixelRatio: 1.5,
   };
 
+  // ?dev=1 opens the production preview mode (stage jump, scrub, loop)
+  const DEV = new URLSearchParams(location.search).get('dev') === '1';
   // debug: ?speed=20 runs the timeline 20x faster
   const SPEED = Math.max(0.1, Number(new URLSearchParams(location.search).get('speed')) || 1);
 
   // ------------------------------------------------------------------ utils
   const TAU = Math.PI * 2;
-  const rand = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+  // Scene simulation draws from RNG so dev mode can replay it deterministically.
+  let RNG = Math.random;
+  const rnd = () => RNG();
+  const rand = (a = 1, b) => (b === undefined ? rnd() * a : a + rnd() * (b - a));
+  const mrand = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+  const seeded = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
   const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
@@ -187,16 +199,16 @@
       const s = this.ctx.createBufferSource();
       s.buffer = buf;
       s.loop = true;
-      s.start(0, rand(buf.duration));
+      s.start(0, mrand(buf.duration));
       return s;
     }
 
-    loopFile(buf, dest) {
+    loopFile(buf, dest, offset = 0) {
       const s = this.ctx.createBufferSource();
       s.buffer = buf;
       s.loop = true;
       s.connect(dest);
-      s.start();
+      s.start(0, offset % buf.duration);
       return s;
     }
 
@@ -254,13 +266,13 @@
     }
 
     // ---- stage beds
-    startBed(i, fade) {
+    startBed(i, fade, offset = 0) {
       if (!this.ctx) return;
       const out = this.gain(0);
       out.connect(this.bus);
-      const bed = { i, out, srcs: [], acc: 0, tick: 0, update: null };
+      const bed = { i, out, srcs: [], acc: 0, tick: 0, update: null, file: false };
       const file = this.buf['s' + i];
-      if (file) bed.srcs.push(this.loopFile(file, out));
+      if (file) { bed.file = true; bed.srcs.push(this.loopFile(file, out, offset)); }
       else this.procs[i].call(this, bed);
       this.beds[i] = bed;
       this.ramp(out.gain, 1, fade);
@@ -275,6 +287,15 @@
         b.out.disconnect();
       }, fade * 1000 + 500);
     }
+    // dev mode: make stage i sound like it does at local time t (progress p)
+    devBed(i, p, t, hard) {
+      if (!this.ctx) return;
+      this.beds.forEach((b, j) => { if (b && j !== i) this.stopBed(j, 0.15); });
+      let b = this.beds[i];
+      if (b && b.file && hard) { this.stopBed(i, 0.12); b = null; }
+      if (!b) { this.startBed(i, 0.15, t); b = this.beds[i]; }
+      if (b && b.update) { b.tick = 10; b.acc = 0; b.update(p, 0, 1); }
+    }
     update(dt, p, i, speed) {
       for (const b of this.beds) if (b && b.update) b.update(b.i === i ? p : 1, dt, speed);
     }
@@ -283,12 +304,12 @@
       const c = this.ctx, t = c.currentTime + delay;
       const s = c.createBufferSource();
       s.buffer = this.white;
-      const dur = rand(0.005, 0.02);
+      const dur = mrand(0.005, 0.02);
       const g = this.gain(0);
       g.gain.setValueAtTime(vol, t);
       g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
       s.connect(this.filter('highpass', freq, 0.8)).connect(g).connect(dest);
-      s.start(t, rand(3));
+      s.start(t, mrand(3));
       s.stop(t + dur + 0.02);
     }
 
@@ -313,8 +334,8 @@
         let n = 0;
         while (bed.acc > 1 && n++ < 8) {
           bed.acc -= 1;
-          if (this.canPan) pan.pan.value = rand(-0.6, 0.6);
-          this.click(pan, rand(0.03, 0.15) * (1 - 0.5 * p), rand(2500, 6500), rand(0.03));
+          if (this.canPan) pan.pan.value = mrand(-0.6, 0.6);
+          this.click(pan, mrand(0.03, 0.15) * (1 - 0.5 * p), mrand(2500, 6500), mrand(0.03));
         }
         if ((bed.tick += dt) > 0.25) {
           bed.tick = 0;
@@ -336,7 +357,7 @@
       bed.srcs.push(n, b);
       bed.update = (p, dt, sp) => {
         bed.acc += dt * lerp(9, 2, p) * sp;
-        while (bed.acc > 1) { bed.acc -= 1; this.click(o, rand(0.006, 0.03), rand(4000, 9000), rand(0.05)); }
+        while (bed.acc > 1) { bed.acc -= 1; this.click(o, mrand(0.006, 0.03), mrand(4000, 9000), mrand(0.05)); }
       };
     }
 
@@ -407,7 +428,7 @@
       if (file) {
         const s = c.createBufferSource();
         s.buffer = file;
-        s.playbackRate.value = rand(0.92, 1.08);
+        s.playbackRate.value = mrand(0.92, 1.08);
         const g = this.gain(vol);
         s.connect(g);
         g.connect(dest);
@@ -416,7 +437,7 @@
         return;
       }
       if (kind === 'drop') {
-        const f = rand(850, 1350);
+        const f = mrand(850, 1350);
         const o = c.createOscillator();
         o.frequency.setValueAtTime(f * 0.5, t);
         o.frequency.exponentialRampToValueAtTime(f, t + 0.045);
@@ -441,7 +462,7 @@
         th.start(t);
         th.stop(t + 0.12);
       } else {
-        const f = lerp(1500, 520, vol) * rand(0.9, 1.1);
+        const f = lerp(1500, 520, vol) * mrand(0.9, 1.1);
         const o = c.createOscillator();
         o.frequency.setValueAtTime(f * 0.8, t);
         o.frequency.exponentialRampToValueAtTime(f * 1.7, t + 0.03);
@@ -564,12 +585,12 @@
       const n = Math.round(clamp((W * H) / 3200, 110, 320));
       this.ps = [];
       for (let k = 0; k < n; k++) {
-        const z = Math.pow(Math.random(), 0.7) * 0.85 + 0.15;
-        const v = 5 + ((Math.random() * 3) | 0);
+        const z = Math.pow(rnd(), 0.7) * 0.85 + 0.15;
+        const v = 5 + ((rnd() * 3) | 0);
         const pts = [];
         for (let j = 0; j < v; j++) pts.push(rand(0.55, 1));
         const vr = rand(-0.7, 0.7);
-        this.ps.push({ x: rand(W), y: rand(H), z, s: u * (1.4 + z * z * 11) * rand(0.6, 1.4), rot: rand(TAU), vr, vr0: vr, vx: 0, vy: 0, pts, k: Math.random(), o: Math.random(), a: 1 });
+        this.ps.push({ x: rand(W), y: rand(H), z, s: u * (1.4 + z * z * 11) * rand(0.6, 1.4), rot: rand(TAU), vr, vr0: vr, vx: 0, vy: 0, pts, k: rnd(), o: rnd(), a: 1 });
       }
       this.ps.sort((a, b) => a.z - b.z);
       this.burr = 0;
@@ -670,7 +691,7 @@
         q.vy += (dy / d) * P * f * (0.5 + q.z);
         q.vr += rand(-1, 1) * 6 * f;
       }
-      const n = down ? 16 : Math.random() < 0.5 ? 2 : 0;
+      const n = down ? 16 : rnd() < 0.5 ? 2 : 0;
       for (let k = 0; k < n; k++) {
         const a = rand(TAU), sp = rand(0.3, 1) * u * (down ? 240 : 110);
         this.fx.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, dur: rand(0.6, 1.4), s: u * rand(0.6, 2), rot: rand(TAU) });
@@ -705,7 +726,21 @@
   // ---------------------------------------------------------------- 2 BLOOM
   class Bloom extends Scene {
     init() {
+      const { W, H } = this;
+      if (!this.tex || this.texW !== W || this.texH !== H) this.buildTex();
+      const g = this.c.createRadialGradient(W * 0.32, H * 0.28, 0, W * 0.32, H * 0.28, Math.max(W, H) * 0.7);
+      g.addColorStop(0, 'rgba(190,150,120,0.11)');
+      g.addColorStop(1, 'rgba(190,150,120,0)');
+      this.light = g;
+      this.bubs = [];
+      this.acc = 0;
+      for (let k = 0; k < 6; k++) this.spawn();
+    }
+    buildTex() {
       const { W, H, u } = this;
+      const rand = mrand;
+      this.texW = W;
+      this.texH = H;
       const tw = Math.ceil(W * 1.2), th = Math.ceil(H * 1.2);
       const t = document.createElement('canvas');
       t.width = tw;
@@ -730,19 +765,12 @@
       x.fillStyle = v;
       x.fillRect(0, 0, tw, th);
       this.tex = t;
-      const g = this.c.createRadialGradient(W * 0.32, H * 0.28, 0, W * 0.32, H * 0.28, Math.max(W, H) * 0.7);
-      g.addColorStop(0, 'rgba(190,150,120,0.11)');
-      g.addColorStop(1, 'rgba(190,150,120,0)');
-      this.light = g;
-      this.bubs = [];
-      this.acc = 0;
-      for (let k = 0; k < 6; k++) this.spawn();
     }
     spawn(x, y, rm, dur) {
       const { W, H, u } = this;
       if (x === undefined) {
-        if (this.bubs.length && Math.random() < 0.55) {
-          const b = this.bubs[(Math.random() * this.bubs.length) | 0];
+        if (this.bubs.length && rnd() < 0.55) {
+          const b = this.bubs[(rnd() * this.bubs.length) | 0];
           const a = rand(TAU), d = b.rm * rand(1.1, 2.3);
           x = b.x + Math.cos(a) * d;
           y = b.y + Math.sin(a) * d;
@@ -751,7 +779,7 @@
           y = rand(H * 0.08, H * 0.92);
         }
       }
-      rm = rm || u * (Math.random() < 0.15 ? rand(10, 18) : rand(2.5, 9));
+      rm = rm || u * (rnd() < 0.15 ? rand(10, 18) : rand(2.5, 9));
       this.bubs.push({ x, y, rm, r: 0, life: 0, dur: dur || rand(2.2, 6), ph: rand(TAU) });
     }
     pop(b, sound = true) {
@@ -836,7 +864,7 @@
           return !hit;
         });
         for (let k = 0; k < 4; k++) this.spawn(x + rand(-1, 1) * u * 10, y + rand(-1, 1) * u * 10, u * rand(1.5, 4), rand(0.25, 0.7));
-      } else if (Math.random() < 0.3) {
+      } else if (rnd() < 0.3) {
         this.spawn(x + rand(-1, 1) * u * 6, y + rand(-1, 1) * u * 6, u * rand(1.5, 3.5), rand(0.2, 0.5));
       }
     }
@@ -1058,10 +1086,12 @@
   class Swirl extends Scene {
     init() {
       const { W, H } = this;
-      this.trail = document.createElement('canvas');
-      this.trail.width = W;
-      this.trail.height = H;
-      this.tc = this.trail.getContext('2d');
+      if (!this.trail || this.trail.width !== W || this.trail.height !== H) {
+        this.trail = document.createElement('canvas');
+        this.trail.width = W;
+        this.trail.height = H;
+        this.tc = this.trail.getContext('2d');
+      }
       const R = Math.hypot(W, H) / 2;
       const g = this.tc.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, R);
       g.addColorStop(0, '#3e2410');
@@ -1075,12 +1105,12 @@
       this.Rmax = R * 1.1;
       const n = Math.round(clamp((W * H) / 1400, 220, 800));
       this.ps = [];
-      for (let k = 0; k < n; k++) { const q = { b: k % 3, o: Math.random() }; this.respawn(q); this.ps.push(q); }
+      for (let k = 0; k < n; k++) { const q = { b: k % 3, o: rnd() }; this.respawn(q); this.ps.push(q); }
       this.lastMove = 0;
       this.colors = ['rgba(238,205,165,0.5)', 'rgba(205,145,88,0.5)', 'rgba(125,72,36,0.6)'];
     }
     respawn(q) {
-      const a = rand(TAU), r = Math.sqrt(Math.random()) * this.Rmax * 0.8 + this.u * 10;
+      const a = rand(TAU), r = Math.sqrt(rnd()) * this.Rmax * 0.8 + this.u * 10;
       q.x = q.px = this.cx + Math.cos(a) * r;
       q.y = q.py = this.cy + Math.sin(a) * r;
       q.life = rand(2, 6);
@@ -1122,6 +1152,7 @@
         q.life -= dt;
         if (q.life < 0 || r < u * 4 || r > this.Rmax) this.respawn(q);
       }
+      if (this.fast) return; // dev seek: trails only need the last couple of seconds
       // paint trails
       const tc = this.tc;
       tc.globalAlpha = 1 - Math.pow(1 - 0.05, dt * 60);
@@ -1299,7 +1330,7 @@
       }
       // foam where the stream lands
       if (pour > 0.01) {
-        for (let k = 0; k < 6; k++) drawDot(c, warm, this.sx + rand(-1, 1) * u * 10 * pour, L + rand(-1, 1) * u * 2, u * rand(4, 10) * pour, 0.28);
+        for (let k = 0; k < 6; k++) drawDot(c, warm, this.sx + mrand(-1, 1) * u * 10 * pour, L + mrand(-1, 1) * u * 2, u * mrand(4, 10) * pour, 0.28);
       }
       // steam
       c.globalCompositeOperation = 'lighter';
@@ -1360,7 +1391,8 @@
 
   const sound = new Sound();
   const scenes = [new Grind(0), new Bloom(1), new Drip(2), new Swirl(3), new Serve(4)];
-  scenes.forEach((s) => { s.sfx = (kind, nx, v) => sound.accent(kind, s.i, nx, v); });
+  let muteSfx = false; // silences accents while dev mode fast-forwards
+  scenes.forEach((s) => { s.sfx = (kind, nx, v) => { if (!muteSfx) sound.accent(kind, s.i, nx, v); }; });
 
   const ICON_PAUSE = '<svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
   const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>';
@@ -1411,6 +1443,7 @@
     view.width = W;
     view.height = H;
     scenes.forEach((s) => s.resize(W, H));
+    if (state === 'dev') { devSeek(dev.i, dev.t / durs[dev.i], { hash: false }); devRender(); return; }
     if (state === 'idle' || state === 'done' || paused) drawStatic();
   }
   let resizeTimer = 0;
@@ -1626,6 +1659,11 @@
 
   const pointers = new Map();
   function sendTouch(e, type) {
+    if (state === 'dev') {
+      if (type !== 'up' && dev.paused) return;
+      scenes[dev.i].touch(e.clientX * DPR, e.clientY * DPR, type, e.pointerId);
+      return;
+    }
     if (state !== 'running' || paused || cur < 0) return;
     const tl = timeline(Math.min(elapsed, total - 1e-3));
     const s = scenes[tl.i];
@@ -1663,6 +1701,7 @@
   vol.addEventListener('input', () => { sound.setVolume(Number(vol.value)); showUI(); });
 
   document.addEventListener('keydown', (e) => {
+    if (DEV) return;
     if (e.code === 'Space' && (state === 'running' || state === 'ending')) { e.preventDefault(); setPaused(!paused); showUI(); }
     else if (e.code === 'Enter' && state === 'idle') start();
   });
@@ -1676,15 +1715,230 @@
     }
   });
 
+  // ================================================================ DEV MODE
+  // ?dev=1 — no intro, stage buttons, scrub bar, loop within the stage.
+  // Scenes are replayed from t=0 with a fixed step and a seeded RNG, so the
+  // same position always produces the same picture.
+  const STEP = 1 / 60;
+  const dev = { i: 0, t: 0, acc: 0, paused: false, speed: 1, dragging: false, ui: null };
+
+  function devEnv(i, t) {
+    return { p: clamp(t / durs[i]), speed: lerp(1, 0.55, (starts[i] + t) / total) };
+  }
+
+  function devSeek(i, p, { hard = true, hash = true } = {}) {
+    i = clamp(i | 0, 0, scenes.length - 1);
+    const D = durs[i];
+    const target = clamp(p, 0, 1) * D;
+    const n = Math.min(Math.floor(target / STEP + 1e-6), Math.floor(D / STEP) - 1);
+    const sc = scenes[i];
+    const stageChanged = i !== dev.i || cur !== i;
+    RNG = seeded(7919 * (i + 1));
+    muteSfx = true;
+    sc.reset();
+    const paintFrom = n - 150; // ~2.5 s of trails is enough to converge
+    sc.fast = paintFrom > 0;
+    for (let k = 0; k < n; k++) {
+      if (k === paintFrom) sc.fast = false;
+      sc.update(STEP, devEnv(i, k * STEP));
+    }
+    sc.fast = false;
+    muteSfx = false;
+    dev.i = i;
+    dev.t = n * STEP;
+    dev.acc = 0;
+    cur = i;
+    // video follows the same clock
+    scenes.forEach((s, j) => { if (j !== i) pauseVideo(j); });
+    const v = sc.video;
+    if (v) {
+      try { if (isFinite(v.duration) && v.duration > 0) v.currentTime = dev.t % v.duration; } catch (e) { /* */ }
+      if (!dev.paused) playVideo(i);
+    }
+    sound.devBed(i, dev.t / D, dev.t, hard || stageChanged);
+    if (hash) devHash();
+    devReadout();
+  }
+
+  function devHash() {
+    const h = `#${dev.i + 1}-${(dev.t / durs[dev.i]).toFixed(2)}`;
+    try { history.replaceState(null, '', h); } catch (e) { location.hash = h; }
+  }
+
+  function devRender() {
+    vctx.globalAlpha = 1;
+    vctx.drawImage(scenes[dev.i].render(1), 0, 0);
+  }
+
+  function devReadout() {
+    const ui = dev.ui;
+    if (!ui) return;
+    const p = dev.t / durs[dev.i];
+    ui.fill.style.transform = `scaleX(${p.toFixed(4)})`;
+    ui.knob.style.left = `${(p * 100).toFixed(2)}%`;
+    ui.read.textContent = `${dev.i + 1} ${CONFIG.stages[dev.i].name} · ${Math.round(p * 100)}% · ${dev.t.toFixed(1)}s / ${durs[dev.i].toFixed(0)}s`;
+    ui.stages.forEach((b, j) => b.classList.toggle('on', j === dev.i));
+  }
+
+  function devLoop(now) {
+    raf = requestAnimationFrame(devLoop);
+    let dt = (now - last) / 1000;
+    last = now;
+    if (dt > 0.1) dt = 0.1;
+    if (dt <= 0) return;
+    if (!dev.paused && !dev.dragging) {
+      dev.acc += dt * dev.speed;
+      const sc = scenes[dev.i];
+      let steps = 0;
+      while (dev.acc >= STEP && steps++ < 12) {
+        dev.acc -= STEP;
+        sc.update(STEP, devEnv(dev.i, dev.t));
+        dev.t += STEP;
+        if (dev.t >= durs[dev.i] - STEP / 2) {
+          // loop the stage instead of moving on
+          const bed = sound.beds[dev.i];
+          devSeek(dev.i, 0, { hard: !!(bed && bed.file), hash: false });
+          break;
+        }
+      }
+      if (dev.acc > STEP * 12) dev.acc = 0;
+      sound.update(dt, dev.t / durs[dev.i], dev.i, devEnv(dev.i, dev.t).speed);
+      devReadout();
+    }
+    devRender();
+  }
+
+  function devSetPaused(v) {
+    dev.paused = v;
+    dev.ui.play.innerHTML = v ? ICON_PLAY : ICON_PAUSE;
+    dev.ui.play.setAttribute('aria-label', v ? '재생' : '일시정지');
+    sound.pause(v);
+    if (v) pauseVideo(dev.i); else playVideo(dev.i);
+    last = performance.now();
+  }
+
+  function devBuildUI() {
+    const bar = document.createElement('div');
+    bar.id = 'dev';
+    bar.innerHTML = `
+      <div class="dev-row">
+        <div class="dev-stages">${CONFIG.stages.map((s, j) => `<button type="button" data-i="${j}">${s.name}</button>`).join('')}</div>
+        <button type="button" class="dev-play" aria-label="일시정지">${ICON_PAUSE}</button>
+        <div class="dev-speeds">${[0.5, 1, 2].map((v) => `<button type="button" data-v="${v}"${v === 1 ? ' class="on"' : ''}>${v}x</button>`).join('')}</div>
+      </div>
+      <div class="dev-row">
+        <div class="dev-track" role="slider" aria-label="단계 내 위치"><i class="dev-fill"></i><b class="dev-knob"></b></div>
+        <span class="dev-read"></span>
+      </div>`;
+    document.body.appendChild(bar);
+    const ui = {
+      bar,
+      stages: [...bar.querySelectorAll('.dev-stages button')],
+      play: bar.querySelector('.dev-play'),
+      speeds: [...bar.querySelectorAll('.dev-speeds button')],
+      track: bar.querySelector('.dev-track'),
+      fill: bar.querySelector('.dev-fill'),
+      knob: bar.querySelector('.dev-knob'),
+      read: bar.querySelector('.dev-read'),
+    };
+    dev.ui = ui;
+    ui.stages.forEach((b) => b.addEventListener('click', () => devSeek(Number(b.dataset.i), 0)));
+    ui.play.addEventListener('click', () => devSetPaused(!dev.paused));
+    ui.speeds.forEach((b) => b.addEventListener('click', () => {
+      dev.speed = Number(b.dataset.v);
+      ui.speeds.forEach((o) => o.classList.toggle('on', o === b));
+    }));
+
+    // scrub: click or drag anywhere on the track
+    let pending = null, scheduled = false;
+    const pAt = (e) => { const r = ui.track.getBoundingClientRect(); return clamp((e.clientX - r.left) / r.width); };
+    const flush = () => {
+      scheduled = false;
+      if (pending === null) return;
+      const p = pending;
+      pending = null;
+      devSeek(dev.i, p, { hard: false, hash: false });
+      devRender();
+    };
+    ui.track.addEventListener('pointerdown', (e) => {
+      dev.dragging = true;
+      try { ui.track.setPointerCapture(e.pointerId); } catch (err) { /* */ }
+      pending = pAt(e);
+      flush();
+    });
+    ui.track.addEventListener('pointermove', (e) => {
+      if (!dev.dragging) return;
+      pending = pAt(e);
+      if (!scheduled) { scheduled = true; requestAnimationFrame(flush); }
+    });
+    const release = (e) => {
+      if (!dev.dragging) return;
+      dev.dragging = false;
+      pending = null;
+      devSeek(dev.i, pAt(e), { hard: true, hash: true });
+      last = performance.now();
+    };
+    ui.track.addEventListener('pointerup', release);
+    ui.track.addEventListener('pointercancel', release);
+  }
+
+  function devParseHash() {
+    const m = /^#(\d+)-([\d.]+)$/.exec(location.hash);
+    if (!m) return null;
+    return { i: clamp(Number(m[1]) - 1, 0, scenes.length - 1), p: clamp(Number(m[2]) || 0) };
+  }
+
+  // sound needs a gesture: the first click/tap/key turns it on
+  function devUnlock() {
+    if (sound.ctx) return;
+    window.removeEventListener('pointerdown', devUnlock, true);
+    window.removeEventListener('keydown', devUnlock, true);
+    sound.unlock();
+    sound.decode(1500).then(() => {
+      sound.startRoom();
+      sound.devBed(dev.i, dev.t / durs[dev.i], dev.t, true);
+      if (dev.paused) sound.pause(true);
+    });
+  }
+
+  function devStart() {
+    state = 'dev';
+    body.classList.add('dev', 'started');
+    const qmin = Number(new URLSearchParams(location.search).get('min'));
+    minutes = [3, 5, 10].includes(qmin) ? qmin : 5;
+    plan();
+    elapsed = 0;
+    devBuildUI();
+    const h = devParseHash() || { i: 0, p: 0 };
+    devSeek(h.i, h.p);
+    window.addEventListener('pointerdown', devUnlock, true);
+    window.addEventListener('keydown', devUnlock, true);
+    window.addEventListener('hashchange', () => { const h2 = devParseHash(); if (h2) devSeek(h2.i, h2.p, { hash: false }); });
+    document.addEventListener('keydown', (e) => {
+      if (e.target && e.target.tagName === 'INPUT') return;
+      if (/^Digit[1-5]$/.test(e.code)) devSeek(Number(e.code.slice(5)) - 1, 0);
+      else if (e.code === 'Space') { e.preventDefault(); devSetPaused(!dev.paused); }
+      else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+        e.preventDefault();
+        const t = dev.t + (e.code === 'ArrowLeft' ? -2 : 2);
+        devSeek(dev.i, clamp(t, 0, durs[dev.i]) / durs[dev.i]);
+      } else return;
+      devRender();
+    });
+    last = performance.now();
+    raf = requestAnimationFrame(devLoop);
+  }
+
   // ---- boot
   resize();
   sound.prefetch();
   CONFIG.stages.forEach((_, i) => probeVideo(i));
+  if (DEV) devStart();
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
   }
 
   // handy for debugging in the console
-  window.__ritual = { scenes, sound, get state() { return state; }, get elapsed() { return elapsed; } };
+  window.__ritual = { scenes, sound, dev, devSeek, get state() { return state; }, get elapsed() { return elapsed; } };
 })();
